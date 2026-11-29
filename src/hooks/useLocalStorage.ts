@@ -1,5 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
+/**
+ * Persists a state value in `window.localStorage` and exposes a memoized setter.
+ */
 export function useLocalStorage<T>(
   key: string,
   initialValue: T
@@ -15,6 +18,7 @@ export function useLocalStorage<T>(
   });
 
   useEffect(() => {
+    if (typeof window === 'undefined') return;
     try {
       window.localStorage.setItem(key, JSON.stringify(storedValue));
     } catch {
@@ -22,5 +26,9 @@ export function useLocalStorage<T>(
     }
   }, [key, storedValue]);
 
-  return [storedValue, setStoredValue];
+  const setValue = useCallback((value: T | ((prev: T) => T)) => {
+    setStoredValue(value);
+  }, []);
+
+  return [storedValue, setValue];
 }

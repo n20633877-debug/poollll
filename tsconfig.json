@@ -21,9 +21,12 @@
         "./*"
       ]
     },
+    "strict": true,
     "allowImportingTsExtensions": true,
     "noUnusedLocals": true,
     "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true,
+    "forceConsistentCasingInFileNames": true,
     "noEmit": true
   },
   "exclude": ["dist"]

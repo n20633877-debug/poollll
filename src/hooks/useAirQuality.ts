@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchAirQuality } from '../services/api';
 import { useLocalStorage } from './useLocalStorage';
 import type { AirQualityPayload, GeoLocation } from '../types/breathewise';
@@ -56,7 +56,12 @@ export const PRESET_CITIES: GeoLocation[] = [
   },
 ];
 
-export function useAirQuality(onNotify?: (msg: string, tone?: 'success' | 'error' | 'info') => void) {
+/**
+ * Manages persisted monitoring location, live Open-Meteo telemetry, and memoized location actions.
+ */
+export function useAirQuality(
+  onNotify?: (msg: string, tone?: 'success' | 'error' | 'info') => void
+) {
   const [location, setLocation] = useLocalStorage<GeoLocation>(
     'breathewise_location_v1',
     PRESET_CITIES[0]
@@ -65,6 +70,7 @@ export function useAirQuality(onNotify?: (msg: string, tone?: 'success' | 'error
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [detectingGeo, setDetectingGeo] = useState<boolean>(false);
+  const refreshControllerRef = useRef<AbortController | null>(null);
 
   const loadData = useCallback(
     async (target: GeoLocation, signal?: AbortSignal) => {
@@ -88,16 +94,22 @@ export function useAirQuality(onNotify?: (msg: string, tone?: 'success' | 'error
             : 'Unable to reach Open-Meteo air quality service.';
         setError(message);
       } finally {
-        setLoading(false);
+        if (!signal?.aborted) {
+          setLoading(false);
+        }
       }
     },
     []
   );
 
   useEffect(() => {
+    refreshControllerRef.current?.abort();
     const controller = new AbortController();
     void loadData(location, controller.signal);
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      refreshControllerRef.current?.abort();
+    };
   }, [location, loadData]);
 
   const selectLocation = useCallback(
@@ -109,7 +121,10 @@ export function useAirQuality(onNotify?: (msg: string, tone?: 'success' | 'error
   );
 
   const refresh = useCallback(() => {
-    void loadData(location);
+    refreshControllerRef.current?.abort();
+    const controller = new AbortController();
+    refreshControllerRef.current = controller;
+    void loadData(location, controller.signal);
     onNotify?.(`Refreshing Open-Meteo readings for ${location.name}.`, 'info');
   }, [loadData, location, onNotify]);
 

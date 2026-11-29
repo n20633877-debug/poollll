@@ -1,17 +1,18 @@
+import {
+  buildDailySummaries,
+  formatHourLabel,
+  toNullableNumber,
+} from './airQualityTransforms.ts';
 import { TtlCache } from './cache.ts';
 import { computeTrendFromHourly } from '../utils/aqi.ts';
 import type {
   AirQualityPayload,
-  DailyAirSummary,
   GeoLocation,
   HourlyAirPoint,
-  RegionalAirQualityPayload,
-  RegionalHotspotPoint,
 } from '../types/breathewise.ts';
 
 const geocodeCache = new TtlCache(150);
 const airQualityCache = new TtlCache(150);
-const regionalCache = new TtlCache(100);
 
 const GEOCODE_TTL_MS = 30 * 60 * 1000;
 const AIR_TTL_MS = 5 * 60 * 1000;
@@ -71,85 +72,6 @@ export async function searchCities(query: string): Promise<GeoLocation[]> {
   return results;
 }
 
-function toNullableNumber(value: unknown): number | null {
-  return typeof value === 'number' && Number.isFinite(value) ? value : null;
-}
-
-function formatHourLabel(isoTime: string): string {
-  const timePart = isoTime.split('T')[1] ?? '';
-  return timePart.slice(0, 5) || isoTime;
-}
-
-function formatDayLabel(isoDate: string, todayDate: string): string {
-  if (isoDate === todayDate) return 'Today';
-  const parsed = new Date(`${isoDate}T12:00:00Z`);
-  if (Number.isNaN(parsed.getTime())) return isoDate;
-  return parsed.toLocaleDateString('en-US', {
-    weekday: 'short',
-    month: 'short',
-    day: 'numeric',
-    timeZone: 'UTC',
-  });
-}
-
-function buildDailySummaries(
-  hourly: HourlyAirPoint[],
-  todayDate: string
-): DailyAirSummary[] {
-  const grouped = new Map<string, HourlyAirPoint[]>();
-  for (const point of hourly) {
-    const dateKey = point.time.slice(0, 10);
-    const list = grouped.get(dateKey) ?? [];
-    list.push(point);
-    grouped.set(dateKey, list);
-  }
-
-  const summaries: DailyAirSummary[] = [];
-  for (const [date, points] of grouped.entries()) {
-    const aqiValues = points
-      .map((p) => p.usAqi)
-      .filter((v): v is number => v !== null);
-    const pm25Values = points
-      .map((p) => p.pm25)
-      .filter((v): v is number => v !== null);
-
-    let bestWindow: string | null = null;
-    const daytimePoints = points.filter((p) => {
-      const hour = Number(p.label.slice(0, 2));
-      return hour >= 6 && hour <= 20 && p.usAqi !== null;
-    });
-    if (daytimePoints.length > 0) {
-      const lowest = daytimePoints.reduce((min, cur) =>
-        (cur.usAqi ?? 9999) < (min.usAqi ?? 9999) ? cur : min
-      );
-      bestWindow = `${lowest.label} (est. AQI ${Math.round(lowest.usAqi ?? 0)})`;
-    }
-
-    const kind: DailyAirSummary['kind'] =
-      date < todayDate ? 'historical' : date === todayDate ? 'today' : 'forecast';
-
-    summaries.push({
-      date,
-      dayLabel: formatDayLabel(date, todayDate),
-      kind,
-      avgUsAqi:
-        aqiValues.length > 0
-          ? Math.round(aqiValues.reduce((a, b) => a + b, 0) / aqiValues.length)
-          : null,
-      maxUsAqi: aqiValues.length > 0 ? Math.round(Math.max(...aqiValues)) : null,
-      minUsAqi: aqiValues.length > 0 ? Math.round(Math.min(...aqiValues)) : null,
-      avgPm25:
-        pm25Values.length > 0
-          ? Number(
-              (pm25Values.reduce((a, b) => a + b, 0) / pm25Values.length).toFixed(1)
-            )
-          : null,
-      bestWindow,
-    });
-  }
-
-  return summaries.sort((a, b) => a.date.localeCompare(b.date));
-}
 
 export async function fetchAirQualityAndWeather(
   latitude: number,
@@ -324,185 +246,9 @@ export async function fetchAirQualityAndWeather(
   return payload;
 }
 
-const COMPASS_BEARINGS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'] as const;
+export {
+  buildRegionalSampleGrid,
+  fetchRegionalAirQuality,
+} from './regionalGrid.ts';
 
-export function buildRegionalSampleGrid(
-  centerLat: number,
-  centerLon: number,
-  radiusKm: number
-): Array<{
-  id: string;
-  label: string;
-  bearing: string;
-  distanceKm: number;
-  isCenter: boolean;
-  latitude: number;
-  longitude: number;
-}> {
-  const earthRadiusKm = 6371;
-  const latRad = (centerLat * Math.PI) / 180;
-  const cosLat = Math.max(0.15, Math.cos(latRad));
-
-  const projectOffset = (distKm: number, degClockwiseFromNorth: number) => {
-    const theta = (degClockwiseFromNorth * Math.PI) / 180;
-    const dLat = ((distKm * Math.cos(theta)) / earthRadiusKm) * (180 / Math.PI);
-    const dLon =
-      ((distKm * Math.sin(theta)) / (earthRadiusKm * cosLat)) * (180 / Math.PI);
-    const lat = Math.max(-85, Math.min(85, Number((centerLat + dLat).toFixed(4))));
-    let lon = centerLon + dLon;
-    if (lon > 180) lon -= 360;
-    if (lon < -180) lon += 360;
-    return {
-      latitude: lat,
-      longitude: Number(lon.toFixed(4)),
-    };
-  };
-
-  const points: Array<{
-    id: string;
-    label: string;
-    bearing: string;
-    distanceKm: number;
-    isCenter: boolean;
-    latitude: number;
-    longitude: number;
-  }> = [
-    {
-      id: 'center',
-      label: 'Current Location',
-      bearing: 'Center',
-      distanceKm: 0,
-      isCenter: true,
-      latitude: Number(centerLat.toFixed(4)),
-      longitude: Number(centerLon.toFixed(4)),
-    },
-  ];
-
-  // Inner ring (4 cardinal bearings at ~45% radius)
-  const innerKm = Math.round(radiusKm * 0.45);
-  [0, 90, 180, 270].forEach((angle, idx) => {
-    const bearing = COMPASS_BEARINGS[idx * 2];
-    const coords = projectOffset(innerKm, angle);
-    points.push({
-      id: `inner-${bearing}`,
-      label: `${innerKm} km ${bearing}`,
-      bearing,
-      distanceKm: innerKm,
-      isCenter: false,
-      ...coords,
-    });
-  });
-
-  // Outer ring (8 bearings at ~92% radius)
-  const outerKm = Math.round(radiusKm * 0.92);
-  COMPASS_BEARINGS.forEach((bearing, idx) => {
-    const angle = idx * 45;
-    const coords = projectOffset(outerKm, angle);
-    points.push({
-      id: `outer-${bearing}`,
-      label: `${outerKm} km ${bearing}`,
-      bearing,
-      distanceKm: outerKm,
-      isCenter: false,
-      ...coords,
-    });
-  });
-
-  return points;
-}
-
-interface OpenMeteoBatchPointResponse {
-  latitude?: number;
-  longitude?: number;
-  timezone?: string;
-  current?: {
-    time?: string;
-    us_aqi?: number | null;
-    pm2_5?: number | null;
-    pm10?: number | null;
-    nitrogen_dioxide?: number | null;
-  };
-}
-
-export async function fetchRegionalAirQuality(
-  latitude: number,
-  longitude: number,
-  radiusKm = 120,
-  timezone = 'auto'
-): Promise<RegionalAirQualityPayload> {
-  const safeRadius = [60, 120, 200].includes(radiusKm) ? radiusKm : 120;
-  const roundedLat = Number(latitude.toFixed(3));
-  const roundedLon = Number(longitude.toFixed(3));
-  const cacheKey = `${roundedLat},${roundedLon}:${safeRadius}`;
-
-  const cached = regionalCache.get<RegionalAirQualityPayload>(cacheKey);
-  if (cached) {
-    return {
-      ...cached,
-      metadata: {
-        ...cached.metadata,
-        cached: true,
-      },
-    };
-  }
-
-  const grid = buildRegionalSampleGrid(roundedLat, roundedLon, safeRadius);
-  const url = new URL('https://air-quality-api.open-meteo.com/v1/air-quality');
-  url.searchParams.set('latitude', grid.map((p) => p.latitude).join(','));
-  url.searchParams.set('longitude', grid.map((p) => p.longitude).join(','));
-  url.searchParams.set('current', 'us_aqi,pm2_5,pm10,nitrogen_dioxide');
-  url.searchParams.set('timezone', timezone || 'auto');
-
-  const response = await fetch(url.toString(), {
-    headers: { Accept: 'application/json' },
-    signal: AbortSignal.timeout(10000),
-  });
-
-  if (!response.ok) {
-    throw new Error(
-      `Open-Meteo Regional Air Quality API responded with ${response.status}`
-    );
-  }
-
-  const raw = (await response.json()) as
-    | OpenMeteoBatchPointResponse[]
-    | OpenMeteoBatchPointResponse;
-  const list = Array.isArray(raw) ? raw : [raw];
-
-  const points: RegionalHotspotPoint[] = grid.map((node, index) => {
-    const resNode = list[index];
-    return {
-      id: node.id,
-      label: node.label,
-      bearing: node.bearing,
-      distanceKm: node.distanceKm,
-      isCenter: node.isCenter,
-      latitude: node.latitude,
-      longitude: node.longitude,
-      usAqi: toNullableNumber(resNode?.current?.us_aqi),
-      pm25: toNullableNumber(resNode?.current?.pm2_5),
-      pm10: toNullableNumber(resNode?.current?.pm10),
-      no2: toNullableNumber(resNode?.current?.nitrogen_dioxide),
-      observedAt: resNode?.current?.time ?? null,
-    };
-  });
-
-  const payload: RegionalAirQualityPayload = {
-    center: {
-      latitude: roundedLat,
-      longitude: roundedLon,
-      timezone: list[0]?.timezone ?? timezone,
-    },
-    radiusKm: safeRadius,
-    points,
-    metadata: {
-      source: 'Open-Meteo Air Quality API (13-point regional grid)',
-      fetchedAt: new Date().toISOString(),
-      cached: false,
-    },
-  };
-
-  regionalCache.set(cacheKey, payload, AIR_TTL_MS);
-  return payload;
-}
 

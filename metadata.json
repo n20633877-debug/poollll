@@ -1,0 +1,6 @@
+{
+  "name": "BreatheWise",
+  "description": "Intelligent urban air quality assistant helping families navigate winter smog, monitor live pollutants, plan low-emission daily routines, optimize indoor air, and track sustainable habits.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
